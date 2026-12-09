@@ -53,6 +53,7 @@ iron.setup({
           protocol = "sixel",
           cell_width = 8,
           cell_height = 16,
+          max_bytes = 64 * 1024 * 1024,
         },
         block_dividers = { "# %%", "#%%" },
         env = { PYTHON_BASIC_REPL = "1" },
@@ -110,4 +111,3 @@ repl_open_cmd = view.offset{
   h_offset = "5%"
 }
 ```
-

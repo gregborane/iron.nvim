@@ -91,11 +91,34 @@ class Images(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output), self.assertRaises(ValueError):
             iron_image.display(b"not a png")
+        malformed = bytearray(png_bytes())
+        malformed[11] = 12
+        with redirect_stdout(output), self.assertRaises(ValueError):
+            iron_image.display(bytes(malformed))
         huge = bytearray(png_bytes())
         huge[16:20] = (100_001).to_bytes(4, "big")
         with redirect_stdout(output), self.assertRaisesRegex(ValueError, "too large"):
             iron_image.display(bytes(huge))
         self.assertEqual(output.getvalue(), "")
+
+    def test_stdout_writes_are_batched(self):
+        class Writes(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+                self.max_write = 0
+
+            def write(self, text):
+                self.calls += 1
+                self.max_write = max(self.max_write, len(text))
+                return super().write(text)
+
+        output = Writes()
+        with redirect_stdout(output):
+            iron_image.display(png_bytes() + b"\0" * 100_000)
+        self.assertEqual(len(self.chunks(output.getvalue())), 33)
+        self.assertEqual(output.calls, 3)
+        self.assertLess(output.max_write, 70_000)
 
     def test_environment_is_parsed_once_per_session(self):
         first = self.capture(lambda: iron_image.display(png_bytes()))

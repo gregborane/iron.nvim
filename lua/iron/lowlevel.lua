@@ -78,7 +78,19 @@ ll.create_repl_on_current_window = function(ft, repl, bufnr, current_bufnr, opts
   end
 
   if repl.image then
-    cmd = require("iron.image").prepare(ft, cmd, opts, bufnr, repl.image)
+    local image = require("iron.image")
+    cmd = image.prepare(ft, cmd, opts, bufnr, repl.image)
+    local on_exit = opts.on_exit
+    opts.on_exit = function(...)
+      local args = { ... }
+      -- Terminal output may already have reached libvterm while its
+      -- TermRequest callback is still queued. Let that callback run before
+      -- releasing the process-owned image session.
+      vim.schedule(function()
+        image.detach(bufnr)
+        on_exit(unpack(args))
+      end)
+    end
   end
 
   local ok, job_id = pcall(vim.fn.termopen, cmd, opts)

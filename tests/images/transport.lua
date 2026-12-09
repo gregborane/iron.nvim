@@ -59,7 +59,7 @@ assert(table.concat(sent):find("i=" .. (first_base + 1), 1, true), "wrong Kitty 
 sent = {}
 local large = png(100, 50, 4096 * 20)
 transfer(first, first_base + 2, large, 10, 5)
-assert(#sent < 10, "Kitty chunks were not batched")
+assert(#sent == 3, "Kitty chunks were not batched into two uploads plus eviction")
 assert(table.concat(sent):find("a=d,d=I,i=" .. (first_base + 1), 1, true), "count eviction failed")
 
 local before = #sent
@@ -68,12 +68,20 @@ emit(first, ("%d;2;2;0;0;===="):format(first_base + 4)) -- invalid base64 paddin
 emit(first, ("%d;2;2;0;0;%s"):format(first_base + 5, string.rep("A", 4100)))
 assert(#sent == before, "malformed transfer reached Kitty")
 
+local bad_header = png(2, 2):sub(1, 8) .. "\0\0\0\12" .. png(2, 2):sub(13)
+transfer(first, first_base + 6, bad_header, 2, 2)
+assert(#sent == before, "malformed IHDR reached Kitty")
+
 local payload = vim.base64.encode(png(2, 2, 4096))
 local chunk = payload:sub(1, 4096)
-emit(first, ("%d;2;2;0;1;%s"):format(first_base + 6, chunk))
-emit(first, ("%d;2;2;0;1;%s"):format(first_base + 6, chunk)) -- duplicate
-emit(first, ("%d;2;2;1;0;%s"):format(first_base + 6, payload:sub(4097)))
+emit(first, ("%d;2;2;0;1;%s"):format(first_base + 7, chunk))
+emit(first, ("%d;2;2;0;1;%s"):format(first_base + 7, chunk)) -- duplicate
+emit(first, ("%d;2;2;1;0;%s"):format(first_base + 7, payload:sub(4097)))
 assert(#sent == before, "duplicated transfer was accepted")
+
+emit(first, ("%d;2;2;0;1;%s"):format(first_base + 8, chunk))
+emit(first, ("%d;2;2;2;0;%s"):format(first_base + 8, payload:sub(4097)))
+assert(#sent == before, "reordered transfer was accepted")
 
 local cleanup_before = #sent
 image.detach(first)
@@ -82,6 +90,16 @@ image.detach(first) -- idempotent
 assert(#sent == cleanup_before + 1, "second detach repeated cleanup")
 vim.api.nvim_buf_delete(first, { force = true })
 vim.api.nvim_buf_delete(second, { force = true })
+
+local repeated = vim.api.nvim_create_buf(false, true)
+image.prepare("python", { "python" }, {}, repeated, {})
+image.prepare("python", { "python" }, {}, repeated, {})
+assert(
+	#vim.api.nvim_get_autocmds({ group = "IronImages", buffer = repeated }) == 2,
+	"repeated initialization leaked handlers"
+)
+image.detach(repeated)
+vim.api.nvim_buf_delete(repeated, { force = true })
 
 -- Process exit owns image cleanup even when the terminal buffer is retained.
 sent = {}

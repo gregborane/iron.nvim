@@ -1,19 +1,15 @@
 """Matplotlib's Agg renderer with inline output to an Iron terminal REPL."""
 
-import io
-
 from matplotlib.backend_bases import FigureManagerBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib._pylab_helpers import Gcf
 
-from iron_image import display
+from iron_image import display_matplotlib
 
 
 class FigureManager(FigureManagerBase):
     def show(self):
-        output = io.BytesIO()
-        self.canvas.print_png(output)
-        display(output.getvalue())
+        display_matplotlib(self.canvas)
 
 
 class FigureCanvas(FigureCanvasAgg):

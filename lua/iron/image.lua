@@ -1,221 +1,245 @@
--- Inline image transport for terminal REPLs. Graphics bypass the embedded
--- terminal; Kitty placeholders or SIXEL buffer anchors track scrollback.
+-- Inline image sessions for terminal REPLs. Graphics bypass the embedded
+-- terminal; the selected backend owns terminal resources and placement state.
 local M = {}
+local transport = require("iron.image.transport")
+
 local sessions = {}
-local esc = string.char(27)
-local max_chunks = 4096 -- 16 MiB base64 (12 MiB PNG)
+local next_namespace = 128
 local group = vim.api.nvim_create_augroup("IronImages", { clear = false })
 
-local function send(body)
-  local sequence = esc .. "_G" .. body .. esc .. "\\"
-  if (vim.env.TMUX and vim.env.TMUX ~= "") or (vim.env.TERM or ""):match("^tmux") then
-    sequence = esc .. "Ptmux;" .. sequence:gsub(esc, esc .. esc) .. esc .. "\\"
-  end
-  if type(vim.api.nvim_ui_send) == "function" then
-    vim.api.nvim_ui_send(sequence)
-  else
-    vim.api.nvim_chan_send(vim.v.stderr, sequence)
-  end
+local function integer(value, default, minimum, maximum, name)
+	value = value == nil and default or value
+	if type(value) ~= "number" or value % 1 ~= 0 or value < minimum or value > maximum then
+		error(("iron: image.%s must be an integer from %d to %d"):format(name, minimum, maximum))
+	end
+	return value
 end
 
-local function delete(id)
-  send(("a=d,d=I,i=%d,q=2"):format(id))
+local function config(settings)
+	settings = type(settings) == "table" and settings or {}
+	local protocol = settings.protocol or "kitty"
+	if protocol ~= "kitty" and protocol ~= "sixel" then
+		error("iron: image.protocol must be kitty or sixel")
+	end
+	if protocol == "sixel" and type(vim.api.nvim_ui_send) ~= "function" then
+		error("iron: SIXEL requires Neovim 0.12+ (nvim_ui_send) for ordered terminal redraws")
+	end
+	return {
+		protocol = protocol,
+		cell_width = integer(settings.cell_width, 8, 1, 64, "cell_width"),
+		cell_height = integer(settings.cell_height, 16, 1, 64, "cell_height"),
+		max_images = integer(settings.max_images, 100, 1, 1000, "max_images"),
+		-- Only SIXEL retains encoded payloads. The option is accepted for both
+		-- backends so changing protocols does not require changing configuration.
+		max_bytes = integer(settings.max_bytes, 64 * 1024 * 1024, 1, 256 * 1024 * 1024, "max_bytes"),
+	}
+end
+
+local function command_kind(command)
+	if type(command) ~= "table" or type(command[1]) ~= "string" then
+		error("iron: image-enabled REPL command must be an argument list")
+	end
+	local name = vim.fn.fnamemodify(command[1], ":t"):lower():gsub("%.exe$", "")
+	local ipython = name:match("^ipython[%d.]*$") ~= nil
+	local python = name:match("^python[%d.]*$") ~= nil
+	local jupyter = name == "jupyter-console" or (name == "jupyter" and command[2] == "console")
+	if not ipython and not python and not jupyter then
+		error("iron: image rendering requires a python, ipython, or jupyter-console executable")
+	end
+	if python then
+		for index = 2, #command do
+			local arg = command[index]
+			if arg == "-m" then
+				ipython = command[index + 1] == "IPython"
+				jupyter = command[index + 1] == "jupyter_console"
+					or (command[index + 1] == "jupyter" and command[index + 2] == "console")
+				break
+			end
+			if arg == "-I" or arg == "-E" then
+				error("iron: image rendering requires Python to read PYTHONPATH (remove -I/-E)")
+			end
+		end
+	end
+	return python, ipython, jupyter
+end
+
+local function namespace()
+	local used = {}
+	for _, session in pairs(sessions) do
+		used[session.namespace] = true
+	end
+	for offset = 0, 127 do
+		local candidate = 128 + ((next_namespace - 128 + offset) % 128)
+		if not used[candidate] then
+			next_namespace = 128 + ((candidate - 127) % 128)
+			return candidate
+		end
+	end
+	error("iron: too many image-enabled REPLs")
+end
+
+local function prepend_path(env, name, path, separator)
+	local previous = env[name] or vim.env[name] or ""
+	env[name] = path .. (previous ~= "" and separator .. previous or "")
+end
+
+local function configure_command(command, ipython, jupyter)
+	local cmd = vim.list_extend({}, command)
+	if ipython then
+		table.insert(cmd, "--ext=iron_image")
+	end
+	if not jupyter then
+		return cmd
+	end
+
+	-- CLI values override config files. Keep frontend options ahead of the
+	-- kernel separator and kernel extension options after it.
+	local index = #cmd + 1
+	for i, arg in ipairs(cmd) do
+		if arg == "--" then
+			index = i
+			break
+		end
+	end
+	table.insert(cmd, index, '--ZMQTerminalInteractiveShell.mime_preference=["image/png"]')
+	table.insert(cmd, index, "--ZMQTerminalInteractiveShell.image_handler=callable")
+	local existing = false
+	for _, arg in ipairs(cmd) do
+		if arg == "--existing" or arg:match("^%-%-existing=") then
+			existing = true
+			break
+		end
+	end
+	if not existing then
+		if not vim.tbl_contains(cmd, "--") then
+			table.insert(cmd, "--")
+		end
+		table.insert(cmd, "--IPKernelApp.extensions=iron_image")
+	end
+	return cmd
+end
+
+local function backend(config, bufnr)
+	if config.protocol == "kitty" then
+		return require("iron.image.kitty").new(config)
+	end
+	return require("iron.sixel").new(config, bufnr)
 end
 
 function M.detach(bufnr)
-  local session = sessions[bufnr]
-  if not session then return end
-  sessions[bufnr] = nil
-  if session.protocol == "sixel" then require("iron.sixel").detach(bufnr) end
-  for _, id in ipairs(session.images) do
-    pcall(delete, id)
-  end
-  vim.api.nvim_clear_autocmds({ group = group, buffer = bufnr })
-end
-
-local function receive(session, sequence, cursor)
-  -- TermRequest omits the OSC terminator. Accept it as well for direct callers.
-  sequence = sequence:gsub("\7$", ""):gsub(esc .. "\\$", "")
-  local id, cols, rows, part, more, chunk = sequence:match(
-    "^" .. esc .. "%]51;iron%-image;(%d+);(%d+);(%d+);(%d+);([01]);([A-Za-z0-9+/=]+)$"
-  )
-  if not id then return end
-  id, cols, rows, part, more = tonumber(id), tonumber(cols), tonumber(rows), tonumber(part), tonumber(more)
-  local base = session.namespace * 65536
-  if id <= base or id >= base + 65536 or cols < 1 or cols > 256 or rows < 1 or rows > 64
-    or #chunk > 4096 or #chunk % 4 ~= 0 or (more == 1 and #chunk ~= 4096) then
-    session.pending = nil
-    return
-  end
-  if part == 0 then
-    -- IDs are never reused: old scrollback must not start displaying a new PNG.
-    if id <= session.last_id then return end
-    session.pending = { id = id, cols = cols, rows = rows, chunks = {}, cursor = cursor }
-  end
-  local pending = session.pending
-  if not pending or pending.id ~= id or pending.cols ~= cols or pending.rows ~= rows
-    or part ~= #pending.chunks or part >= max_chunks then
-    session.pending = nil
-    return
-  end
-  pending.chunks[#pending.chunks + 1] = chunk
-  if more == 1 then return end
-  session.pending = nil
-  local payload = table.concat(pending.chunks)
-  local ok, png = pcall(vim.base64.decode, payload)
-  if session.protocol == "sixel" then
-    if not ok or not png:match("^" .. esc .. 'P0;1;0q[0-9;!#$"%-?-~]+' .. esc .. "\\$") then return end
-    if require("iron.sixel").receive(session.bufnr, png, cols, rows, pending.cursor, session.max_images) then
-      session.last_id = id
-    end
-    return
-  end
-  if not ok or #png < 24 or png:sub(1, 8) ~= "\137PNG\r\n\26\n" or png:sub(13, 16) ~= "IHDR" then
-    return
-  end
-  for index, data in ipairs(pending.chunks) do
-    local header = index == 1 and ("a=t,f=100,t=d,i=%d,q=2,"):format(id) or ""
-    send(header .. ("m=%d;%s"):format(index < #pending.chunks and 1 or 0, data))
-  end
-  send(("a=p,U=1,i=%d,c=%d,r=%d,C=1,q=2"):format(id, cols, rows))
-  session.last_id = id
-  session.images[#session.images + 1] = id
-  if #session.images > session.max_images then
-    delete(table.remove(session.images, 1))
-  end
+	local session = sessions[bufnr]
+	if not session then
+		return
+	end
+	sessions[bufnr] = nil
+	session.active = false
+	session.pending = nil
+	session.backend.detach()
+	vim.api.nvim_clear_autocmds({ group = group, buffer = bufnr })
 end
 
 -- Called before termopen so no startup output can race the TermRequest handler.
 function M.prepare(ft, command, opts, bufnr, settings)
-  if ft ~= "python" then error("iron: image rendering currently supports Python REPLs") end
-  if vim.fn.has("nvim-0.11") == 0 then error("iron: inline images require Neovim 0.11+") end
-  if not vim.o.termguicolors then error("iron: inline images require termguicolors") end
-  if type(command) ~= "table" or type(command[1]) ~= "string" then
-    error("iron: image-enabled REPL command must be an argument list")
-  end
-  local name = vim.fn.fnamemodify(command[1], ":t"):lower():gsub("%.exe$", "")
-  local ipython = name:match("^ipython[%d.]*$") ~= nil
-  local python = name:match("^python[%d.]*$") ~= nil
-  local jupyter = name == "jupyter-console" or (name == "jupyter" and command[2] == "console")
-  if not ipython and not python and not jupyter then
-    error("iron: image rendering requires a python, ipython, or jupyter-console executable")
-  end
-  local cmd = vim.list_extend({}, command)
-  -- Leave interpreter flags in place for module-style launches.
-  if python then
-    for index = 2, #cmd do
-      local arg = cmd[index]
-      if arg == "-m" then
-        ipython = cmd[index + 1] == "IPython"
-        jupyter = cmd[index + 1] == "jupyter_console"
-          or (cmd[index + 1] == "jupyter" and cmd[index + 2] == "console")
-        break
-      end
-      if arg == "-I" or arg == "-E" then
-        error("iron: image rendering requires Python to read PYTHONPATH (remove -I/-E)")
-      end
-    end
-  end
-  if ipython then table.insert(cmd, "--ext=iron_image") end
-  local paths = vim.api.nvim_get_runtime_file("python/iron_image.py", false)
-  if #paths == 0 then error("iron: bundled Python image module not found") end
-  local jupyter_paths
-  if jupyter then
-    jupyter_paths = vim.api.nvim_get_runtime_file("python/jupyter/jupyter_config.py", false)
-    if #jupyter_paths == 0 then error("iron: bundled Jupyter image config not found") end
-    -- CLI values override config files. Keep options ahead of the kernel's --.
-    local index = #cmd + 1
-    for i, arg in ipairs(cmd) do if arg == "--" then index = i; break end end
-    table.insert(cmd, index, '--ZMQTerminalInteractiveShell.mime_preference=["image/png"]')
-    table.insert(cmd, index, "--ZMQTerminalInteractiveShell.image_handler=callable")
-    local existing = false
-    for _, arg in ipairs(cmd) do
-      if arg == "--existing" or arg:match("^%-%-existing=") then existing = true end
-    end
-    if not existing then
-      -- Arguments after -- belong to the new kernel, not the console. Repeated
-      -- extension options append, preserving other user-supplied extensions.
-      if not vim.tbl_contains(cmd, "--") then table.insert(cmd, "--") end
-      table.insert(cmd, "--IPKernelApp.extensions=iron_image")
-    end
-  end
-  settings = type(settings) == "table" and settings or {}
-  local protocol = settings.protocol or "kitty"
-  if protocol ~= "kitty" and protocol ~= "sixel" then
-    error("iron: image.protocol must be kitty or sixel")
-  end
-  if protocol == "sixel" and type(vim.api.nvim_ui_send) ~= "function" then
-    error("iron: SIXEL requires Neovim 0.12+ (nvim_ui_send) for ordered terminal redraws")
-  end
-  local cell_width, cell_height = settings.cell_width or 8, settings.cell_height or 16
-  for _, size in ipairs({ cell_width, cell_height }) do
-    if type(size) ~= "number" or size % 1 ~= 0 or size < 1 or size > 64 then
-      error("iron: image cell_width/cell_height must be integers from 1 to 64")
-    end
-  end
-  local max_images = settings.max_images or 100
-  if type(max_images) ~= "number" or max_images < 1 or max_images > 1000 or max_images % 1 ~= 0 then
-    error("iron: image.max_images must be an integer from 1 to 1000")
-  end
-  M.detach(bufnr)
-  local used = {}
-  for _, session in pairs(sessions) do used[session.namespace] = true end
-  local namespace
-  for candidate = 128, 255 do
-    if not used[candidate] then namespace = candidate; break end
-  end
-  if not namespace then error("iron: too many image-enabled REPLs") end
-  local session = { protocol = protocol, bufnr = bufnr, namespace = namespace, images = {}, last_id = 0, max_images = max_images }
-  sessions[bufnr] = session
-  local env = vim.tbl_extend("force", {}, opts.env or {})
-  local pythonpath = env.PYTHONPATH or vim.env.PYTHONPATH or ""
-  local separator = package.config:sub(1, 1) == "\\" and ";" or ":"
-  env.PYTHONPATH = vim.fn.fnamemodify(paths[1], ":h") .. (pythonpath ~= "" and separator .. pythonpath or "")
-  if jupyter then
-    local configpath = env.JUPYTER_CONFIG_PATH or vim.env.JUPYTER_CONFIG_PATH or ""
-    env.JUPYTER_CONFIG_PATH = vim.fn.fnamemodify(jupyter_paths[1], ":h")
-      .. (configpath ~= "" and separator .. configpath or "")
-    -- Kernels publish PNG MIME data; the frontend owns IDs and terminal sizing.
-    env.MPLBACKEND = "module://matplotlib_inline.backend_inline"
-  else
-    env.MPLBACKEND = "module://iron_image_backend"
-  end
-  if python and not ipython and not jupyter then
-    local startup = vim.fn.fnamemodify(paths[1], ":h") .. "/iron_image_startup.py"
-    local previous = env.PYTHONSTARTUP or vim.env.PYTHONSTARTUP
-    if previous ~= startup then env.IRON_IMAGE_PYTHONSTARTUP = previous end
-    env.PYTHONSTARTUP = startup
-  end
-  -- Plotly reads this lazily on import; do not require Plotly just to start a
-  -- REPL. Explicit user renderer choices remain available as overrides.
-  env.PLOTLY_RENDERER = env.PLOTLY_RENDERER or vim.env.PLOTLY_RENDERER or "browser"
-  env.IRON_IMAGE_PROTOCOL = protocol
-  env.IRON_IMAGE_CELL_WIDTH = tostring(cell_width)
-  env.IRON_IMAGE_CELL_HEIGHT = tostring(cell_height)
-  env.IRON_IMAGE_NAMESPACE = tostring(namespace)
-  env.PYTHON_BASIC_REPL = env.PYTHON_BASIC_REPL or "1"
-  opts.env = env
-  vim.api.nvim_create_autocmd("TermRequest", {
-    group = group, buffer = bufnr,
-    callback = function(args)
-      local sequence = args.data and args.data.sequence or ""
-      if sequence:sub(1, 16) ~= esc .. "]51;iron-image;" then return end
-      local ok, err = pcall(receive, session, sequence, args.data.cursor)
-      if not ok then vim.notify("iron: image rendering failed: " .. tostring(err), vim.log.levels.WARN) end
-    end,
-  })
-  vim.api.nvim_create_autocmd("BufWipeout", {
-    group = group, buffer = bufnr, once = true,
-    callback = function() M.detach(bufnr) end,
-  })
-  return cmd
+	if ft ~= "python" then
+		error("iron: image rendering currently supports Python REPLs")
+	end
+	if vim.fn.has("nvim-0.11") == 0 then
+		error("iron: inline images require Neovim 0.11+")
+	end
+	if not vim.o.termguicolors then
+		error("iron: inline images require termguicolors")
+	end
+
+	local python, ipython, jupyter = command_kind(command)
+	local image_config = config(settings)
+	local paths = vim.api.nvim_get_runtime_file("python/iron_image.py", false)
+	if #paths == 0 then
+		error("iron: bundled Python image module not found")
+	end
+	local jupyter_paths
+	if jupyter then
+		jupyter_paths = vim.api.nvim_get_runtime_file("python/jupyter/jupyter_config.py", false)
+		if #jupyter_paths == 0 then
+			error("iron: bundled Jupyter image config not found")
+		end
+	end
+
+	M.detach(bufnr)
+	local session = {
+		active = true,
+		bufnr = bufnr,
+		namespace = namespace(),
+		last_id = 0,
+	}
+	session.backend = backend(image_config, bufnr)
+	sessions[bufnr] = session
+
+	local env = vim.tbl_extend("force", {}, opts.env or {})
+	local separator = package.config:sub(1, 1) == "\\" and ";" or ":"
+	local module_dir = vim.fn.fnamemodify(paths[1], ":h")
+	prepend_path(env, "PYTHONPATH", module_dir, separator)
+	if jupyter then
+		prepend_path(env, "JUPYTER_CONFIG_PATH", vim.fn.fnamemodify(jupyter_paths[1], ":h"), separator)
+		env.MPLBACKEND = "module://matplotlib_inline.backend_inline"
+	else
+		env.MPLBACKEND = "module://iron_image_backend"
+	end
+	if python and not ipython and not jupyter then
+		local startup = module_dir .. "/iron_image_startup.py"
+		local previous = env.PYTHONSTARTUP or vim.env.PYTHONSTARTUP
+		if previous ~= startup then
+			env.IRON_IMAGE_PYTHONSTARTUP = previous
+		end
+		env.PYTHONSTARTUP = startup
+	end
+	-- Plotly reads this lazily; explicit user choices remain available.
+	env.PLOTLY_RENDERER = env.PLOTLY_RENDERER or vim.env.PLOTLY_RENDERER or "browser"
+	env.IRON_IMAGE_PROTOCOL = image_config.protocol
+	env.IRON_IMAGE_CELL_WIDTH = tostring(image_config.cell_width)
+	env.IRON_IMAGE_CELL_HEIGHT = tostring(image_config.cell_height)
+	env.IRON_IMAGE_NAMESPACE = tostring(session.namespace)
+	env.PYTHON_BASIC_REPL = env.PYTHON_BASIC_REPL or "1"
+	opts.env = env
+
+	vim.api.nvim_create_autocmd("TermRequest", {
+		group = group,
+		buffer = bufnr,
+		callback = function(args)
+			if not session.active then
+				return
+			end
+			local sequence = args.data and args.data.sequence or ""
+			if sequence:sub(1, #transport.prefix) ~= transport.prefix then
+				return
+			end
+			local ok, err = pcall(transport.receive, session, sequence, args.data.cursor)
+			if not ok then
+				vim.notify("iron: image rendering failed: " .. tostring(err), vim.log.levels.WARN)
+			end
+		end,
+	})
+	vim.api.nvim_create_autocmd("BufWipeout", {
+		group = group,
+		buffer = bufnr,
+		once = true,
+		callback = function()
+			M.detach(bufnr)
+		end,
+	})
+	return configure_command(command, ipython, jupyter)
 end
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
-  group = group,
-  callback = function()
-    for bufnr in pairs(sessions) do M.detach(bufnr) end
-  end,
+	group = group,
+	callback = function()
+		local buffers = {}
+		for bufnr in pairs(sessions) do
+			buffers[#buffers + 1] = bufnr
+		end
+		for _, bufnr in ipairs(buffers) do
+			M.detach(bufnr)
+		end
+	end,
 })
 
 return M

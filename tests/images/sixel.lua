@@ -29,7 +29,11 @@ local buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_set_current_buf(buf)
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.fn["repeat"]({ "    " }, 80))
 local opts = {}
-image.prepare("python", { "python" }, opts, buf, { protocol = "sixel", max_images = 2, max_bytes = 1024 })
+image.prepare("python", { "python" }, opts, buf, {
+	protocol = "sixel",
+	max_images = 3,
+	max_bytes = #sixel * 2,
+})
 local base = tonumber(opts.env.IRON_IMAGE_NAMESPACE) * 65536
 
 emit(buf, base, 1, sixel, { 1, 0 }, 2, 2)
@@ -44,7 +48,7 @@ assert(not table.concat(sent):find(esc .. "_G", 1, true), "Kitty command leaked 
 local ns = vim.api.nvim_get_namespaces().IronSixel
 assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "SIXEL anchors missing")
 emit(buf, base, 3, sixel, { 20, 0 }, 2, 2)
-assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "count eviction failed")
+assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "byte-budget eviction failed")
 
 -- Replacing a reserved line invalidates and releases the payload/anchor.
 vim.api.nvim_buf_set_lines(buf, 9, 10, false, { "terminal output" })
