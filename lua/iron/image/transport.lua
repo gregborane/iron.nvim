@@ -28,6 +28,9 @@ local function reject(session)
 end
 
 function M.receive(session, sequence, cursor)
+	if not session.active then
+		return
+	end
 	if sequence:sub(1, #prefix) ~= prefix then
 		return
 	end
@@ -43,7 +46,8 @@ function M.receive(session, sequence, cursor)
 	if not id then
 		return
 	end
-	id, cols, rows, part, more = tonumber(id), tonumber(cols), tonumber(rows), tonumber(part), tonumber(more)
+	id, cols, rows = tonumber(id), tonumber(cols), tonumber(rows)
+	part, more = tonumber(part), tonumber(more)
 	local base = session.namespace * 65536
 	if
 		id <= base
@@ -67,10 +71,19 @@ function M.receive(session, sequence, cursor)
 			reject(session)
 			return
 		end
-		local pending = { id = id, cols = cols, rows = rows, chunks = {}, cursor = cursor }
+		session.transfer_generation = (session.transfer_generation or 0) + 1
+		local generation = session.transfer_generation
+		local pending = {
+			id = id,
+			cols = cols,
+			rows = rows,
+			chunks = {},
+			cursor = cursor,
+			generation = generation,
+		}
 		session.pending = pending
 		vim.defer_fn(function()
-			if session.pending == pending then
+			if session.active and session.pending and session.pending.generation == generation then
 				session.pending = nil
 			end
 		end, transfer_timeout)

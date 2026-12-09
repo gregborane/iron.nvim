@@ -8,7 +8,13 @@ local max_png_pixels = 100000000
 
 local function png_header(chunk)
 	local ok, header = pcall(vim.base64.decode, chunk:sub(1, 32))
-	if not ok or #header < 24 or header:sub(1, 8) ~= png_signature or header:sub(13, 16) ~= "IHDR" then
+	if
+		not ok
+		or #header < 24
+		or header:sub(1, 8) ~= png_signature
+		or header:sub(9, 12) ~= "\0\0\0\13"
+		or header:sub(13, 16) ~= "IHDR"
+	then
 		return false
 	end
 	local a, b, c, d = header:byte(17, 20)
@@ -62,7 +68,8 @@ function M.new(config)
 		local output = {}
 		for index, data in ipairs(pending.chunks) do
 			local command = index == 1 and ("a=t,f=100,t=d,i=%d,q=2,"):format(pending.id) or ""
-			output[#output + 1] = frame(command .. ("m=%d;%s"):format(index < #pending.chunks and 1 or 0, data))
+			local more = index < #pending.chunks and 1 or 0
+			output[#output + 1] = frame(command .. ("m=%d;%s"):format(more, data))
 			if #output == batch_size then
 				write(table.concat(output))
 				output = {}
