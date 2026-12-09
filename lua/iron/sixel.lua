@@ -152,9 +152,13 @@ local function placements()
 				for _, mark in ipairs(marks) do
 					local item = state.by_mark[mark[1]]
 					if item and item.data then
-						if mark[4].invalid or (not item.reserved and not reservation_valid(state, mark[2], item)) then
+						-- TermRequest can precede the terminal's reserved-line update.
+						-- Only a reservation which succeeded before can become invalid.
+						local established = item.reserved
+						local valid = not mark[4].invalid and reservation_valid(state, mark[2], item)
+						if mark[4].invalid or (established and not valid) then
 							release(state, item)
-						else
+						elseif valid then
 							local first = vim.fn.screenpos(win, mark[2] + 1, 1)
 							local last = vim.fn.screenpos(win, mark[2] + item.rows, 1)
 							-- SIXEL cannot be clipped safely at split boundaries. A partially

@@ -134,8 +134,11 @@ class Images(unittest.TestCase):
         iron_image._transport_config = None
         with patch("iron_sixel.encode", side_effect=AssertionError("PNG decoder used")):
             text = self.capture(lambda: iron_image._display_pillow(Image.new("RGBA", (20, 10))))
-        data = base64.b64decode("".join(chunk[5] for chunk in self.chunks(text)))
+        chunks = self.chunks(text)
+        data = base64.b64decode("".join(chunk[5] for chunk in chunks))
         self.assertTrue(data.startswith(b"\x1bP0;1;0q"))
+        self.assertNotIn(iron_image.PLACEHOLDER, text)
+        self.assertEqual(text.count("\r\n"), int(chunks[0][2]))
 
         import matplotlib
 

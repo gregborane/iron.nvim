@@ -25,6 +25,41 @@ local function emit(buf, base, id, data, cursor, cols, rows)
 	})
 end
 
+-- TermRequest is delivered as soon as the OSC is parsed, before libvterm has
+-- necessarily applied the reserved blank lines which follow it. A failed
+-- initial reservation check must leave the image pending.
+local pending_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_set_current_buf(pending_buf)
+vim.api.nvim_buf_set_lines(pending_buf, 0, -1, false, { "" })
+local pending_opts = {}
+image.prepare("python", { "python" }, pending_opts, pending_buf, {
+	protocol = "sixel",
+	max_images = 2,
+	max_bytes = 1024,
+})
+local pending_base = tonumber(pending_opts.env.IRON_IMAGE_NAMESPACE) * 65536
+local ns = vim.api.nvim_get_namespaces().IronSixel
+emit(pending_buf, pending_base, 1, sixel, { 1, 0 }, 2, 2)
+vim.cmd("redraw!")
+vim.wait(50)
+assert(
+	#vim.api.nvim_buf_get_extmarks(pending_buf, ns, 0, -1, {}) == 1,
+	"image arriving before its reservation was permanently released"
+)
+sent = {}
+vim.api.nvim_buf_set_lines(pending_buf, 1, 1, false, { "" })
+vim.cmd("redraw!")
+assert(vim.wait(500, function()
+	return table.concat(sent):find(sixel, 1, true) ~= nil
+end), "pending image was not painted after its reservation became valid")
+vim.api.nvim_buf_set_lines(pending_buf, 0, 1, false, { "terminal output" })
+assert(vim.wait(500, function()
+	return #vim.api.nvim_buf_get_extmarks(pending_buf, ns, 0, -1, {}) == 0
+end), "established invalid reservation was retained")
+image.detach(pending_buf)
+vim.api.nvim_buf_delete(pending_buf, { force = true })
+sent = {}
+
 local buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_set_current_buf(buf)
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.fn["repeat"]({ "    " }, 80))
@@ -45,7 +80,6 @@ assert(vim.wait(500, function()
 end), "visible SIXEL was not painted")
 assert(not table.concat(sent):find(esc .. "_G", 1, true), "Kitty command leaked into SIXEL backend")
 
-local ns = vim.api.nvim_get_namespaces().IronSixel
 assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "SIXEL anchors missing")
 emit(buf, base, 3, sixel, { 20, 0 }, 2, 2)
 assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "byte-budget eviction failed")
