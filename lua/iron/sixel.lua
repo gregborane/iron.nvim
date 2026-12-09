@@ -46,7 +46,6 @@ local function reservation_valid(state, row, item)
 			return false
 		end
 	end
-	item.reserved = true
 	return true
 end
 
@@ -154,11 +153,11 @@ local function placements()
 					if item and item.data then
 						-- TermRequest can precede the terminal's reserved-line update.
 						-- Only a reservation which succeeded before can become invalid.
-						local established = item.reserved
 						local valid = not mark[4].invalid and reservation_valid(state, mark[2], item)
-						if mark[4].invalid or (established and not valid) then
+						if mark[4].invalid or (item.reserved and not valid) then
 							release(state, item)
 						elseif valid then
+							item.reserved = true
 							local first = vim.fn.screenpos(win, mark[2] + 1, 1)
 							local last = vim.fn.screenpos(win, mark[2] + item.rows, 1)
 							-- SIXEL cannot be clipped safely at split boundaries. A partially

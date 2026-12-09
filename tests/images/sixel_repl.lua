@@ -37,6 +37,12 @@ local function wait_for(test, message, bufnr, timeout)
 	end, 10), message .. (bufnr and (": " .. text(bufnr)) or ""))
 end
 
+local function send(meta, code)
+	-- chansend receives terminal keystrokes; Enter is carriage return. A bare
+	-- newline leaves jupyter-console at its continuation prompt.
+	vim.fn.chansend(meta.job, code .. "\r")
+end
+
 local function start()
 	local bufnr = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_set_current_buf(bufnr)
@@ -56,7 +62,7 @@ local function start()
 end
 
 local function stop(bufnr, meta)
-	vim.fn.chansend(meta.job, "exit()\n")
+	send(meta, "exit()")
 	assert(vim.fn.jobwait({ meta.job }, 20000)[1] == 0, frontend .. " did not exit: " .. text(bufnr))
 	local ns = vim.api.nvim_get_namespaces().IronSixel
 	wait_for(function()
@@ -65,20 +71,84 @@ local function stop(bufnr, meta)
 	vim.api.nvim_buf_delete(bufnr, { force = true })
 end
 
+-- Exercise the actual callback/buffer-sync race through a PTY. The OSC is
+-- deliberately flushed well before its blank reservation lines, mirroring a
+-- Python emitter batching boundary. The first scheduled paint must leave the
+-- image pending; the later terminal update must establish and paint it.
+local function delayed_reservation()
+	local bufnr = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_set_current_buf(bufnr)
+	local code = [[
+import base64, os, sys, time
+data = b'\x1bP0;1;0q"1;1;1;1#0;2;100;0;0@\x1b\\'
+image_id = int(os.environ['IRON_IMAGE_NAMESPACE']) * 65536 + 1
+payload = base64.b64encode(data).decode('ascii')
+sys.stdout.write('\x1b[999B\r')
+sys.stdout.write(f'\x1b]51;iron-image;{image_id};2;2;0;0;{payload}\x07')
+sys.stdout.flush()
+time.sleep(0.5)
+sys.stdout.write(('\r  \r\n') * 2)
+sys.stdout.flush()
+time.sleep(5)
+]]
+	local meta = lowlevel.create_repl_on_current_window("python", {
+		command = { "python", "-u", "-c", code },
+		image = { protocol = "sixel", max_images = 2, max_bytes = 1024 },
+	}, bufnr, bufnr)
+	assert(vim.bo[bufnr].buftype == "terminal", "delayed fixture did not create a terminal buffer")
+	local ns = vim.api.nvim_get_namespaces().IronSixel
+	wait_for(function()
+		return ns and #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1
+	end, "PTY image was not anchored before its reservation", bufnr, 500)
+	local mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})[1]
+	local initial = vim.api.nvim_buf_get_lines(bufnr, mark[2], mark[2] + 2, false)
+	assert(
+		#initial < 2,
+		"delayed fixture did not expose the pre-reservation state"
+	)
+	vim.wait(100, function()
+		vim.cmd("redraw")
+		return false
+	end, 10)
+	assert(
+		#vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1,
+		"initial PTY reservation miss permanently released the image"
+	)
+	sent = {}
+	assert(vim.wait(1000, function()
+		return #vim.api.nvim_buf_get_lines(bufnr, mark[2], mark[2] + 2, false) == 2
+	end, 10), "delayed PTY reservation lines did not arrive")
+	vim.api.nvim_win_set_cursor(0, { mark[2] + 1, 0 })
+	vim.cmd("normal! zt")
+	wait_for(function()
+		return table.concat(sent):find(esc .. "P0;1;0q", 1, true) ~= nil
+	end, "PTY image was not painted after its reservation arrived", bufnr, 2000)
+	vim.fn.jobstop(meta.job)
+	vim.fn.jobwait({ meta.job }, 2000)
+	wait_for(function()
+		return #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 0
+	end, "delayed fixture did not clean up SIXEL anchors", bufnr, 2000)
+	vim.api.nvim_buf_delete(bufnr, { force = true })
+end
+
+delayed_reservation()
+
 local bufnr, meta = start()
 local ns = vim.api.nvim_get_namespaces().IronSixel
 sent = {}
-vim.fn.chansend(meta.job, table.concat({
+send(meta, table.concat({
 	"from PIL import Image",
 	"Image.new('RGB', (32, 32), (255, 0, 0)).show()",
-	"print('IRON_IMAGE_DONE')",
-}, "; ") .. "\n")
+}, "; "))
 wait_for(function()
-	return text(bufnr):find("IRON_IMAGE_DONE", 1, true)
-		and ns
+	return ns
 		and #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1
 		and table.concat(sent):find(esc .. "P0;1;0q", 1, true)
 end, "real Python image transport did not produce a SIXEL placement", bufnr)
+send(meta, "print('IRON_IMAGE_DONE')")
+wait_for(function()
+	return text(bufnr):find("IRON_IMAGE_DONE", 1, true) ~= nil
+end, "REPL did not resume after rendering an image", bufnr)
 assert(not text(bufnr):find("iron-image;", 1, true), "image OSC leaked into terminal text")
 assert(not text(bufnr):find(vim.fn.nr2char(0x10eeee), 1, true), "Kitty placeholders leaked into SIXEL mode")
 
@@ -87,7 +157,7 @@ local reserved = vim.api.nvim_buf_get_lines(bufnr, mark[2], mark[2] + 2, false)
 assert(#reserved == 2 and not reserved[1]:find("%S") and not reserved[2]:find("%S"), "PTY reservation lines are invalid")
 
 -- Move the image out of view, then bring it back and resize the real window.
-vim.fn.chansend(meta.job, "print('\\n'.join('SCROLL_%03d' % i for i in range(100)))\n")
+send(meta, "print('\\n'.join('SCROLL_%03d' % i for i in range(100)))")
 wait_for(function()
 	return text(bufnr):find("SCROLL_099", 1, true) ~= nil
 end, "scroll fixture output did not arrive", bufnr)
@@ -114,7 +184,7 @@ stop(bufnr, meta)
 bufnr, meta = start()
 ns = vim.api.nvim_get_namespaces().IronSixel
 sent = {}
-vim.fn.chansend(meta.job, "from PIL import Image; Image.new('RGB', (8, 8)).show(); print('RESTART_DONE')\n")
+send(meta, "from PIL import Image; Image.new('RGB', (8, 8)).show(); print('RESTART_DONE')")
 wait_for(function()
 	return text(bufnr):find("RESTART_DONE", 1, true)
 		and #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1
