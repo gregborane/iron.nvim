@@ -53,6 +53,9 @@ sent = {}
 transfer(first, first_base + 1, png(2, 3), 2, 3)
 assert(table.concat(sent):find("a=p,U=1", 1, true), "valid PNG was not placed")
 assert(table.concat(sent):find("i=" .. (first_base + 1), 1, true), "wrong Kitty image ID")
+local kitty_before_clear = #sent
+image.clear(first)
+assert(#sent == kitty_before_clear, "IronClear affected Kitty images")
 
 -- The header regression used to bind pcall's boolean result as the header and
 -- fail with "attempt to get length of local 'header' (a boolean value)".

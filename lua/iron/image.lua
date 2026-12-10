@@ -126,6 +126,17 @@ local function backend(config, bufnr)
 	return require("iron.sixel").new(config, bufnr)
 end
 
+function M.clear(bufnr)
+	local session = sessions[bufnr]
+	-- Kitty images are managed by the terminal and do not need IronClear.
+	-- Only SIXEL exposes a clear operation for its retained placements.
+	if not session or not session.backend.clear then
+		return
+	end
+	session.pending = nil
+	session.backend.clear()
+end
+
 function M.detach(bufnr)
 	local session = sessions[bufnr]
 	if not session then

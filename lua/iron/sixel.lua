@@ -14,6 +14,8 @@ local painted = false
 local painted_windows = {}
 local schedule
 local tmux = (vim.env.TMUX and vim.env.TMUX ~= "") or (vim.env.TERM or ""):match("^tmux") ~= nil
+local reservation_retry_ms = 20
+local reservation_retry_limit = 100
 
 local prefix = esc .. "7" .. esc .. "[?80s" .. esc .. "[?80l"
 	.. esc .. "[?1070s" .. esc .. "[?1070h"
@@ -47,6 +49,23 @@ local function reservation_valid(state, row, item)
 		end
 	end
 	return true
+end
+
+local function retry_reservation(state, item, remaining)
+	vim.defer_fn(function()
+		if states[state.bufnr] ~= state or not state.active or not item.data or item.reserved then
+			return
+		end
+		local mark = api.nvim_buf_get_extmark_by_id(state.bufnr, ns, item.mark, { details = true })
+		if #mark == 0 or mark[3].invalid then
+			return
+		end
+		if reservation_valid(state, mark[1], item) then
+			schedule()
+		elseif remaining > 1 then
+			retry_reservation(state, item, remaining - 1)
+		end
+	end, reservation_retry_ms)
 end
 
 local function validate_changes(state)
@@ -338,7 +357,30 @@ function M.new(config, bufnr)
 			end
 		end
 		schedule()
+		-- The OSC callback can run before libvterm commits the blank lines that
+		-- reserve the image. Terminal-buffer updates do not reliably trigger a
+		-- redraw, so retry briefly instead of waiting for cursor or mouse input.
+		retry_reservation(state, item, reservation_retry_limit)
 		return item.data ~= nil
+	end
+
+	local function clear()
+		for _, item in pairs(state.order) do
+			item.data = nil
+		end
+		state.order, state.by_mark = {}, {}
+		state.bytes, state.count = 0, 0
+		state.first, state.last = 1, 0
+		if api.nvim_buf_is_valid(bufnr) then
+			api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
+		end
+		schedule()
+	end
+
+	function backend.clear()
+		if state.active then
+			clear()
+		end
 	end
 
 	function backend.detach()
@@ -349,15 +391,7 @@ function M.new(config, bufnr)
 		if states[bufnr] == state then
 			states[bufnr] = nil
 		end
-		for _, item in pairs(state.order) do
-			item.data = nil
-		end
-		state.order, state.by_mark = {}, {}
-		state.bytes, state.count = 0, 0
-		if api.nvim_buf_is_valid(bufnr) then
-			api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
-		end
-		schedule()
+		clear()
 	end
 
 	return backend

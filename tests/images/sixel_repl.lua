@@ -106,6 +106,16 @@ time.sleep(5)
 		#initial < 2,
 		"delayed fixture did not expose the pre-reservation state"
 	)
+	-- Leave the anchor visible in an inactive REPL window before the reservation
+	-- arrives. No REPL focus, redraw, cursor movement, or mouse input may be
+	-- needed after the terminal update.
+	local repl_win = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_cursor(repl_win, { mark[2] + 1, 0 })
+	vim.api.nvim_win_call(repl_win, function()
+		vim.cmd("normal! zt")
+	end)
+	vim.cmd("vnew")
+	local source_win = vim.api.nvim_get_current_win()
 	vim.wait(100, function()
 		vim.cmd("redraw")
 		return false
@@ -118,16 +128,16 @@ time.sleep(5)
 	assert(vim.wait(1000, function()
 		return #vim.api.nvim_buf_get_lines(bufnr, mark[2], mark[2] + 2, false) == 2
 	end, 10), "delayed PTY reservation lines did not arrive")
-	vim.api.nvim_win_set_cursor(0, { mark[2] + 1, 0 })
-	vim.cmd("normal! zt")
-	wait_for(function()
+	assert(vim.wait(2000, function()
 		return table.concat(sent):find(esc .. "P0;1;0q", 1, true) ~= nil
-	end, "PTY image was not painted after its reservation arrived", bufnr, 2000)
+	end, 10), "PTY image needed cursor, mouse, or redraw input to paint: " .. text(bufnr))
+	assert(vim.api.nvim_get_current_win() == source_win, "SIXEL rendering focused the REPL")
 	vim.fn.jobstop(meta.job)
 	vim.fn.jobwait({ meta.job }, 2000)
 	wait_for(function()
 		return #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 0
 	end, "delayed fixture did not clean up SIXEL anchors", bufnr, 2000)
+	vim.api.nvim_win_close(source_win, true)
 	vim.api.nvim_buf_delete(bufnr, { force = true })
 end
 
@@ -176,6 +186,22 @@ vim.cmd("redraw!")
 wait_for(function()
 	return table.concat(sent):find(esc .. "P0;1;0q", 1, true) ~= nil
 end, "SIXEL was not repainted after resizing", bufnr, 2000)
+
+lowlevel.send_to_repl(meta, string.char(12))
+wait_for(function()
+	return #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 0
+end, "IronClear retained SIXEL anchors", bufnr, 2000)
+sent = {}
+send(meta, "from PIL import Image; Image.new('RGB', (8, 8)).show()")
+wait_for(function()
+	return #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1
+end, "SIXEL session did not accept an image after IronClear", bufnr, 2000)
+mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})[1]
+vim.api.nvim_win_set_cursor(0, { mark[2] + 1, 0 })
+vim.cmd("normal! zt")
+wait_for(function()
+	return table.concat(sent):find(esc .. "P0;1;0q", 1, true)
+end, "SIXEL session did not render after IronClear", bufnr, 2000)
 
 stop(bufnr, meta)
 
