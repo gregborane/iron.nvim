@@ -11,8 +11,11 @@ end
 --- This function will always return false if dap_integration is not enabled.
 --- @return boolean
 function M.is_dap_session_running()
+  if not is_dap_integration_enabled then
+    return false
+  end
   local has_dap, dap = pcall(require, 'dap')
-  return has_dap and is_dap_integration_enabled and dap.session() ~= nil
+  return has_dap and dap.session() ~= nil
 end
 
 --- Send the lines to the dap-repl
@@ -24,8 +27,9 @@ function M.send_to_dap(lines)
   else
     text = lines
   end
-  require('dap').repl.execute(text)
-  require('dap').repl.open()
+  local dap = require('dap')
+  dap.repl.execute(text)
+  dap.repl.open()
 end
 
 return M

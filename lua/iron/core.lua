@@ -1,13 +1,11 @@
 -- luacheck: globals vim unpack
 
-local log = require("iron.log")
 local ll = require("iron.lowlevel")
 local focus = require("iron.visibility").focus
 local config = require("iron.config")
 local marks = require("iron.marks")
 local is_windows = require("iron.util.os").is_windows
 local state = require("iron.state")
-local dap = require("iron.dap")
 
 local autocmds = {}
 
@@ -184,7 +182,8 @@ end
 -- supplied as argument.
 -- @param ft filetype
 core.repl_for = function(ft)
-	if dap.is_dap_session_running() then
+	local dap = package.loaded["iron.dap"]
+	if dap and dap.is_dap_session_running() then
 		-- If there's a dap session running, default to the dap repl. By
 		-- intercepting here, we can support dap repls in filetypes that aren't
 		-- normally supported (e.g. java).
@@ -238,7 +237,8 @@ local send = function(ft, data)
 	-- track non-default REPls.
 	local meta = vim.b[0].repl
 
-	if dap.is_dap_session_running() then
+	local dap = package.loaded["iron.dap"]
+	if dap and dap.is_dap_session_running() then
 		dap.send_to_dap(data)
 		return
 	end
@@ -319,8 +319,7 @@ end
 core.send_until_cursor = function()
 	local linenr = vim.api.nvim_win_get_cursor(0)[1] - 1
 	local text_until_line = vim.api.nvim_buf_get_lines(0, 0, linenr + 1, 0)
-	local last_line = vim.api.nvim_buf_get_lines(0, linenr, linenr + 1, 0)[1]
-	local last_line_width = vim.fn.strwidth(last_line)
+	local last_line_width = vim.fn.strwidth(text_until_line[#text_until_line])
 
 	marks.set({
 		from_line = 0,
@@ -387,8 +386,8 @@ core.mark_visual = function()
 	if config.ignore_blank_lines then
 		local b_lines = {}
 		for _, line in ipairs(lines) do
-			if line:gsub("^%s*(.-)%s*$", "%1") ~= "" then
-				table.insert(b_lines, line)
+			if line:find("%S") then
+				b_lines[#b_lines + 1] = line
 			end
 		end
 		return b_lines
@@ -526,7 +525,7 @@ core.send_code_block = function(move)
 		end
 		mark_start = mark_start - 1
 	end
-	local buffer_length = vim.api.nvim_buf_line_count(0)
+	local buffer_length = #buffer_text
 	local mark_end = linenr + 1
 	while mark_end < buffer_length do
 		local line_text = buffer_text[mark_end + 1]
@@ -567,18 +566,19 @@ end
 -- @param partial input string
 -- @return table with supported filetypes matching input string
 local complete_fts = function(partial)
-	local starts_with_partial = function(key)
-		return key:sub(1, #partial) == partial
+	local result, seen = {}, {}
+	for key in pairs(config.repl_definition) do
+		if key:sub(1, #partial) == partial then
+			result[#result + 1] = key
+			seen[key] = true
+		end
 	end
-	local custom_fts = vim.tbl_filter(starts_with_partial, vim.tbl_keys(config.repl_definition))
-	vim.list_extend(
-		custom_fts,
-		vim.tbl_filter(function(i)
-			return (not vim.tbl_contains(custom_fts, i)) and starts_with_partial(i)
-		end, vim.tbl_keys(require("iron.fts")))
-	)
-
-	return custom_fts
+	for key in pairs(require("iron.fts")) do
+		if not seen[key] and key:sub(1, #partial) == partial then
+			result[#result + 1] = key
+		end
+	end
+	return result
 end
 
 local get_ft = function(arg)
@@ -892,6 +892,7 @@ core.setup = function(opts)
 		end
 
 		if opts.config.dap_integration then
+			local dap = require("iron.dap")
 			dap.enable_integration()
 		end
 
@@ -934,7 +935,7 @@ core.setup = function(opts)
 	if opts.keymaps ~= nil then
 		for key, lhs in pairs(opts.keymaps) do
 			if tmp_migration[key] ~= nil then
-				log.deprecate(
+				require("iron.log").deprecate(
 					"core.setup{keymaps." .. key .. "}",
 					"core.setup{keymaps." .. tmp_migration[key] .. "}",
 					"3.1",

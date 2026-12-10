@@ -17,9 +17,10 @@ scope.tab_based = {
     return repl_data
   end,
   get = function(memory, ft)
-    ensure_key(memory, ft)
+    local values = memory[ft]
+    if not values then return end
     local tab = vim.fn.tabpagenr()
-    return memory[ft]["tab_" .. tab]
+    return values["tab_" .. tab]
   end
 }
 
@@ -30,21 +31,21 @@ scope.path_based = {
     return repl_data
   end,
   get = function(memory, ft)
-    ensure_key(memory, ft)
+    local values = memory[ft]
+    if not values then return end
     local pwd = vim.fn.getcwd()
-    return memory[ft]["pwd_" .. pwd]
+    return values["pwd_" .. pwd]
   end
 }
 
 scope.singleton = {
   set = function(memory, ft, repl_data)
-    ensure_key(memory, ft)
     default_map_set(memory, ft, "singleton", repl_data)
     return repl_data
   end,
   get = function(memory, ft)
-    ensure_key(memory, ft)
-    return memory[ft]["singleton"]
+    local values = memory[ft]
+    return values and values.singleton
   end
 }
 

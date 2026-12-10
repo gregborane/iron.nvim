@@ -55,6 +55,9 @@ function M.new(config)
 	local backend = {}
 
 	function backend.receive(pending)
+		if not ids then
+			return false
+		end
 		if not png_header(pending.chunks[1]) then
 			return false
 		end
@@ -72,9 +75,7 @@ function M.new(config)
 		output[#output + 1] = frame(
 			("a=p,U=1,i=%d,c=%d,r=%d,C=1,q=2"):format(pending.id, pending.cols, pending.rows)
 		)
-		if #output > 0 then
-			write(table.concat(output))
-		end
+		write(table.concat(output))
 
 		last = last + 1
 		ids[last] = pending.id
@@ -87,13 +88,17 @@ function M.new(config)
 	end
 
 	function backend.detach()
+		if not ids then
+			return
+		end
+		local owned = ids
+		ids = nil
 		for index = first, last do
-			local id = ids[index]
+			local id = owned[index]
 			if id then
 				pcall(delete, id)
 			end
 		end
-		ids = {}
 	end
 
 	return backend

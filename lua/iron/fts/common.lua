@@ -1,5 +1,4 @@
 local is_windows = require("iron.util.os").is_windows
-local extend = require("iron.util.tables").extend
 local open_code = "\27[200~"
 local close_code = "\27[201~"
 local cr = "\13"
@@ -7,27 +6,14 @@ local cr = "\13"
 local common = {}
 
 
----@param table table table of strings
----@param substring string
---- Checks in any sting in the table contains the substring
-local contains = function(table, substring)
-  for _, v in ipairs(table) do
-    if string.find(v, substring) then
-      return true
-    end
-  end
-  return false
-end
-
-
 ---@param lines table
 -- Removes empty lines. On unix this includes lines only with whitespaces.
 local function remove_empty_lines(lines)
   local newlines = {}
 
-  for _, line in pairs(lines) do
-    if string.len(line:gsub("[ \t]", "")) > 0 then
-      table.insert(newlines, line)
+  for _, line in ipairs(lines) do
+    if line:find("[^ \t]") then
+      newlines[#newlines + 1] = line
     end
   end
 
@@ -38,16 +24,16 @@ end
 ---@param s string
 --- A helper function using in bracked_paste_python.
 -- Checks in a string starts with any of the exceptions.
-local function python_close_indent_exceptions(s)
-  local exceptions = { "elif", "else", "except", "finally", "#" }
-  for _, exception in ipairs(exceptions) do
-    local pattern0 = "^" .. exception .. "[%s:]"
-    local pattern1 = "^" .. exception .. "$"
-    if string.match(s, pattern0) or string.match(s, pattern1) then
-      return true
-    end
-  end
-  return false
+local python_close_indent_exceptions = {
+  elif = true,
+  ["else"] = true,
+  except = true,
+  finally = true,
+  ["#"] = true,
+}
+
+local function keeps_indent_open(line)
+  return python_close_indent_exceptions[line:match("^([^%s:]+)")] == true
 end
 
 
@@ -62,7 +48,18 @@ common.format = function(repldef, lines)
   elseif #lines == 1 then
     new = lines
   else
-    new = extend(repldef.open, lines, repldef.close)
+    new = {}
+    if type(repldef.open) == "table" then
+      vim.list_extend(new, repldef.open)
+    elseif repldef.open ~= nil then
+      new[1] = repldef.open
+    end
+    vim.list_extend(new, lines)
+    if type(repldef.close) == "table" then
+      vim.list_extend(new, repldef.close)
+    elseif repldef.close ~= nil then
+      new[#new + 1] = repldef.close
+    end
   end
 
   if #new > 0 then
@@ -83,10 +80,10 @@ common.bracketed_paste = function(lines)
   else
     local new = { open_code .. lines[1] }
     for line = 2, #lines do
-      table.insert(new, lines[line])
+      new[line] = lines[line]
     end
 
-    table.insert(new, close_code .. cr)
+    new[#new + 1] = close_code .. cr
 
     return new
   end
@@ -99,10 +96,9 @@ end
 common.bracketed_paste_python = function(lines, extras)
   local result = {}
 
-  local cmd = extras["command"]
-  local pseudo_meta = { current_buffer = vim.api.nvim_get_current_buf()}
+  local cmd = extras.command
   if type(cmd) == "function" then
-    cmd = cmd(pseudo_meta)
+    cmd = cmd({ current_buffer = vim.api.nvim_get_current_buf() })
   end
 
   local name = vim.fn.fnamemodify(cmd[1], ":t"):lower():gsub("%.exe$", "")
@@ -119,17 +115,16 @@ common.bracketed_paste_python = function(lines, extras)
   if jupyter then return common.bracketed_paste(lines) end
 
   local windows = is_windows()
-  local python = false
   local ipython = false
   local ptpython = false
 
-  if contains(cmd, "ipython") then
-    ipython = true
-  elseif contains(cmd, "ptpython") then
-    ptpython = true
-  else
-    python = true
+  for _, arg in ipairs(cmd) do
+    ipython = ipython or arg:find("ipython", 1, true) ~= nil
+    ptpython = ptpython or arg:find("ptpython", 1, true) ~= nil
   end
+  ptpython = not ipython and ptpython
+  local python = not ipython and not ptpython
+  local close_indents = not windows or python
 
   lines = remove_empty_lines(lines)
 
@@ -139,13 +134,13 @@ common.bracketed_paste_python = function(lines, extras)
       indent_open = true
     end
 
-    table.insert(result, line)
+    result[#result + 1] = line
 
-    if windows and python or not windows then
+    if close_indents then
       if i < #lines and indent_open and string.match(lines[i + 1], "^%s") == nil then
-        if not python_close_indent_exceptions(lines[i + 1]) then
+        if not keeps_indent_open(lines[i + 1]) then
           indent_open = false
-          table.insert(result, cr)
+          result[#result + 1] = cr
         end
       end
     end
@@ -153,14 +148,14 @@ common.bracketed_paste_python = function(lines, extras)
 
   local newline = windows and "\r\n" or cr
   if #result == 0 then  -- handle sending blank lines
-    table.insert(result, cr)
+    result[1] = cr
   elseif #result > 0 and result[#result]:sub(1, 1) == " " then
     -- Since the last line of code is indented, the Python REPL
     -- requires and extra newline in order to execute the code
-    table.insert(result, newline)
+    result[#result + 1] = newline
   else
-    if not is_windows() then
-      table.insert(result, "")
+    if not windows then
+      result[#result + 1] = ""
     end
   end
 

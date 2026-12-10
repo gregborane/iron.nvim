@@ -1,12 +1,10 @@
 -- luacheck: globals vim
 -- TODO Remove config from this layer
 local config = require("iron.config")
-local fts = require("iron.fts")
-local providers = require("iron.providers")
-local format = require("iron.fts.common").format
 local view = require("iron.view")
 local state = require("iron.state")
 local is_windows = require("iron.util.os").is_windows
+local clear = string.char(12)
 
 --- Low level functions for iron
 -- This is needed to reduce the complexity of the user API functions.
@@ -24,7 +22,7 @@ ll.get_buffer_ft = function(bufnr)
   local ft = vim.bo[bufnr].filetype
   if ft == nil or ft == "" then
     error("Empty filetype")
-  elseif fts[ft] == nil and config.repl_definition[ft] == nil then
+  elseif require("iron.fts")[ft] == nil and config.repl_definition[ft] == nil then
     error("There's no REPL definition for current filetype "..ft)
   end
   return ft
@@ -113,7 +111,7 @@ end
 -- @return repl definition
 ll.get_repl_def = function(ft)
   -- TODO should not call providers directly, but from config
-  return config.repl_definition[ft] or providers.first_matching_binary(ft)
+  return config.repl_definition[ft] or require("iron.providers").first_matching_binary(ft)
 end
 
 --- Creates a new window for placing a repl.
@@ -170,11 +168,11 @@ end
 ll.send_to_repl = function(meta, data)
   local dt = data
   
-  if data == string.char(12) then
+  if data == clear then
     if meta.repldef.image then
       require("iron.image").clear(meta.bufnr)
     end
-    vim.fn.chansend(meta.job, {string.char(12)})
+    vim.fn.chansend(meta.job, {clear})
     return
   end
 
@@ -182,7 +180,7 @@ ll.send_to_repl = function(meta, data)
     dt = vim.split(data, '\n')
   end
 
-  dt = format(meta.repldef, dt)
+  dt = require("iron.fts.common").format(meta.repldef, dt)
 
   local window = vim.fn.bufwinid(meta.bufnr)
   if window ~= -1 then

@@ -95,23 +95,18 @@ local function configure_command(command, ipython, jupyter)
 	-- CLI values override config files. Keep frontend options ahead of the
 	-- kernel separator and kernel extension options after it.
 	local index = #cmd + 1
+	local existing = false
 	for i, arg in ipairs(cmd) do
-		if arg == "--" then
+		if arg == "--" and index == #cmd + 1 then
 			index = i
-			break
 		end
+		existing = existing or arg == "--existing" or arg:match("^%-%-existing=") ~= nil
 	end
+	local has_separator = index <= #cmd
 	table.insert(cmd, index, '--ZMQTerminalInteractiveShell.mime_preference=["image/png"]')
 	table.insert(cmd, index, "--ZMQTerminalInteractiveShell.image_handler=callable")
-	local existing = false
-	for _, arg in ipairs(cmd) do
-		if arg == "--existing" or arg:match("^%-%-existing=") then
-			existing = true
-			break
-		end
-	end
 	if not existing then
-		if not vim.tbl_contains(cmd, "--") then
+		if not has_separator then
 			table.insert(cmd, "--")
 		end
 		table.insert(cmd, "--IPKernelApp.extensions=image")
@@ -159,16 +154,6 @@ function M.prepare(ft, command, opts, bufnr, settings)
 	if #paths == 0 then
 		error("iron: bundled Python image module not found")
 	end
-	M.detach(bufnr)
-	local session = {
-		namespace = namespace(),
-		last_id = 0,
-	}
-	session.backend = image_config.protocol == "kitty"
-		and require("iron.image.kitty").new(image_config)
-		or require("iron.image.sixel").new(image_config, bufnr)
-	sessions[bufnr] = session
-
 	local env = vim.tbl_extend("force", {}, opts.env or {})
 	local separator = package.config:sub(1, 1) == "\\" and ";" or ":"
 	local module_dir = vim.fn.fnamemodify(paths[1], ":h:h")
@@ -179,6 +164,7 @@ function M.prepare(ft, command, opts, bufnr, settings)
 	else
 		env.MPLBACKEND = "module://image.backend"
 	end
+	local cmd = configure_command(command, ipython, jupyter)
 	if python and not ipython and not jupyter then
 		local startup = module_dir .. "/image/startup.py"
 		local previous = env.PYTHONSTARTUP or vim.env.PYTHONSTARTUP
@@ -192,9 +178,17 @@ function M.prepare(ft, command, opts, bufnr, settings)
 	env.IRON_IMAGE_PROTOCOL = image_config.protocol
 	env.IRON_IMAGE_CELL_WIDTH = tostring(image_config.cell_width)
 	env.IRON_IMAGE_CELL_HEIGHT = tostring(image_config.cell_height)
-	env.IRON_IMAGE_NAMESPACE = tostring(session.namespace)
 	env.PYTHON_BASIC_REPL = env.PYTHON_BASIC_REPL or "1"
-	opts.env = env
+
+	if not vim.api.nvim_buf_is_valid(bufnr) then
+		error("iron: image REPL buffer is invalid")
+	end
+	M.detach(bufnr)
+	local session = { namespace = namespace(), last_id = 0 }
+	session.backend = image_config.protocol == "kitty"
+		and require("iron.image.kitty").new(image_config)
+		or require("iron.image.sixel").new(image_config, bufnr)
+	sessions[bufnr] = session
 
 	vim.api.nvim_create_autocmd("TermRequest", {
 		group = group,
@@ -218,18 +212,18 @@ function M.prepare(ft, command, opts, bufnr, settings)
 			M.detach(bufnr)
 		end,
 	})
-	return configure_command(command, ipython, jupyter)
+	env.IRON_IMAGE_NAMESPACE = tostring(session.namespace)
+	opts.env = env
+	return cmd
 end
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
 	group = group,
 	callback = function()
-		local buffers = {}
-		for bufnr in pairs(sessions) do
-			buffers[#buffers + 1] = bufnr
-		end
-		for _, bufnr in ipairs(buffers) do
+		local bufnr = next(sessions)
+		while bufnr do
 			M.detach(bufnr)
+			bufnr = next(sessions)
 		end
 	end,
 })

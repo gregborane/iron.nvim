@@ -252,7 +252,8 @@ end
 
 api.nvim_set_decoration_provider(ns, {
 	on_win = function(_, win, bufnr)
-		if not painting and (states[bufnr] or painted_windows[win]
+		local state = states[bufnr]
+		if not painting and ((state and state.count > 0) or painted_windows[win]
 			or (painted and api.nvim_win_get_config(win).relative ~= ""))
 		then
 			dirty = true
@@ -302,6 +303,11 @@ local function attach(bufnr)
 end
 
 function M.new(config, bufnr)
+	local previous = states[bufnr]
+	if previous then
+		states[bufnr] = nil
+		clear(previous)
+	end
 	local state = {
 		bufnr = bufnr,
 		max_images = config.max_images,
@@ -320,7 +326,7 @@ function M.new(config, bufnr)
 
 	local backend = {}
 	function backend.receive(pending)
-		if not pending.cursor then
+		if states[bufnr] ~= state or not pending.cursor then
 			return false
 		end
 		local row = pending.cursor[1]
@@ -359,13 +365,16 @@ function M.new(config, bufnr)
 	end
 
 	function backend.clear()
-		clear(state)
+		if states[bufnr] == state then
+			clear(state)
+		end
 	end
 
 	function backend.detach()
-		if states[bufnr] == state then
-			states[bufnr] = nil
+		if states[bufnr] ~= state then
+			return
 		end
+		states[bufnr] = nil
 		clear(state)
 	end
 

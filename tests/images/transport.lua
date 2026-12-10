@@ -49,6 +49,13 @@ local first, first_opts, first_base = session({ max_images = 1 })
 local second, second_opts = session()
 assert(first_opts.env.IRON_IMAGE_NAMESPACE ~= second_opts.env.IRON_IMAGE_NAMESPACE, "sessions reused a namespace")
 
+local ok = pcall(image.prepare, "python", { "python" }, { env = "invalid" }, first, {})
+assert(not ok, "invalid environment unexpectedly initialized")
+assert(
+	#vim.api.nvim_get_autocmds({ group = "IronImages", buffer = first }) == 2,
+	"failed reinitialization discarded the live session"
+)
+
 sent = {}
 transfer(first, first_base + 1, png(2, 3), 2, 3)
 assert(table.concat(sent):find("a=p,U=1", 1, true), "valid PNG was not placed")
@@ -92,6 +99,14 @@ image.detach(first)
 assert(#sent == cleanup_before + 1 and sent[#sent]:find("a=d,d=I", 1, true), "detach did not release Kitty image")
 image.detach(first) -- idempotent
 assert(#sent == cleanup_before + 1, "second detach repeated cleanup")
+
+local kitty = require("iron.image.kitty").new({ max_images = 1 })
+assert(kitty.receive({ id = first_base + 100, cols = 1, rows = 1, chunks = { vim.base64.encode(png(1, 1)) } }))
+kitty.detach()
+local detached = #sent
+assert(not kitty.receive({ id = first_base + 101, cols = 1, rows = 1, chunks = { vim.base64.encode(png(1, 1)) } }))
+kitty.detach()
+assert(#sent == detached, "detached Kitty backend accepted work or repeated cleanup")
 vim.api.nvim_buf_delete(first, { force = true })
 vim.api.nvim_buf_delete(second, { force = true })
 

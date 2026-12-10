@@ -11,6 +11,7 @@ end
 local esc = string.char(27)
 local image = require("iron.image")
 local sixel = esc .. 'P0;1;0q"1;1;1;1#0;2;100;0;0@' .. esc .. "\\"
+assert(require("iron.sixel") == require("iron.image.sixel"), "legacy SIXEL module is not an alias")
 
 local function emit(buf, base, id, data, cursor, cols, rows)
 	local payload = vim.base64.encode(data)
@@ -59,6 +60,20 @@ end), "established invalid reservation was retained")
 image.detach(pending_buf)
 vim.api.nvim_buf_delete(pending_buf, { force = true })
 sent = {}
+
+local lifecycle_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(lifecycle_buf, 0, -1, false, { "", "" })
+local config = { max_images = 2, max_bytes = 1024, cell_width = 8, cell_height = 16 }
+local stale = require("iron.image.sixel").new(config, lifecycle_buf)
+assert(stale.receive({ chunks = { vim.base64.encode(sixel) }, cols = 2, rows = 2, cursor = { 1, 0 } }))
+local current = require("iron.image.sixel").new(config, lifecycle_buf)
+assert(current.receive({ chunks = { vim.base64.encode(sixel) }, cols = 2, rows = 2, cursor = { 1, 0 } }))
+assert(not stale.receive({ chunks = { vim.base64.encode(sixel) }, cols = 2, rows = 2, cursor = { 1, 0 } }))
+stale.clear()
+stale.detach()
+assert(#vim.api.nvim_buf_get_extmarks(lifecycle_buf, ns, 0, -1, {}) == 1, "stale backend damaged its replacement")
+current.detach()
+vim.api.nvim_buf_delete(lifecycle_buf, { force = true })
 
 local buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_set_current_buf(buf)
@@ -118,5 +133,20 @@ vim.wait(50)
 assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 0, "detach retained SIXEL anchors")
 assert(#sent >= before, "detach scheduling failed")
 vim.api.nvim_buf_delete(buf, { force = true })
+
+vim.wait(100)
+local idle_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_set_current_buf(idle_buf)
+local idle = require("iron.image.sixel").new(config, idle_buf)
+local original_defer, deferred = vim.defer_fn, 0
+vim.defer_fn = function(...)
+	deferred = deferred + 1
+	return original_defer(...)
+end
+vim.cmd("redraw")
+vim.defer_fn = original_defer
+assert(deferred == 0, "empty SIXEL session scheduled repaint work")
+idle.detach()
+vim.api.nvim_buf_delete(idle_buf, { force = true })
 
 print("PASS: SIXEL isolation, visible anchors, eviction, invalidation, non-overlapping floats, cleanup")

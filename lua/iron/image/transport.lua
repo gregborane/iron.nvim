@@ -81,12 +81,14 @@ function M.receive(session, sequence, cursor)
 			cursor = cursor,
 		}
 		session.pending = pending
-		pending.timer = vim.defer_fn(function()
-			pending.timer = nil
-			if session.pending == pending then
-				session.pending = nil
-			end
-		end, transfer_timeout)
+		if more == 1 then
+			pending.timer = vim.defer_fn(function()
+				pending.timer = nil
+				if session.pending == pending then
+					session.pending = nil
+				end
+			end, transfer_timeout)
+		end
 	end
 
 	local pending = session.pending
