@@ -50,7 +50,7 @@ iron.setup({
         command = { "jupyter-console" },
         format = common.bracketed_paste,
         image = {
-          protocol = "sixel",
+          protocol = "sixel", -- "kitty"
           cell_width = 8,
           cell_height = 16,
           max_bytes = 64 * 1024 * 1024,
