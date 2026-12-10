@@ -76,7 +76,7 @@ vim.keymap.set("n", "<space>ro", "<cmd>IronRepl<cr>")
 vim.keymap.set("n", "<space>rh", "<cmd>IronHide<cr>")
 vim.keymap.set("n", "<space>rq", "<cmd>IronQuit<cr>")
 vim.keymap.set("n", "<space>rc", "<cmd>IronClear<cr>")
-vim.keymap.set("n", "<space>x", "<cmd>IronExecCell<cr>")
+vim.keymap.set("n", "<space>re", "<cmd>IronExecCell<cr>")
 vim.keymap.set("n", "<space>rx", "<cmd>IronInterupt<cr>")
 ```
 
