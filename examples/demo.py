@@ -13,7 +13,7 @@ print([name for name in dir() if "iron" in name.lower()])  # expect: []
 # %% 1. matplotlib: plt.show() draws inline
 import matplotlib.pyplot as plt
 
-print(plt.get_backend())  # expect: module://iron_image.integrations.matplotlib
+print(plt.get_backend())  # expect: module://image.backend
 fig = plt.figure()
 plt.plot([1, 3, 2, 5, 4])
 plt.title("matplotlib: line")
@@ -94,4 +94,3 @@ display(fig)  # noqa: F821  # pyright: ignore[reportUndefinedVariable]
 # %%
 
 # %%
-

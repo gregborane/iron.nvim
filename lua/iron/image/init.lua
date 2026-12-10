@@ -86,7 +86,7 @@ end
 local function configure_command(command, ipython, jupyter)
 	local cmd = vim.list_extend({}, command)
 	if ipython then
-		table.insert(cmd, "--ext=iron_image")
+		table.insert(cmd, "--ext=image")
 	end
 	if not jupyter then
 		return cmd
@@ -114,16 +114,9 @@ local function configure_command(command, ipython, jupyter)
 		if not vim.tbl_contains(cmd, "--") then
 			table.insert(cmd, "--")
 		end
-		table.insert(cmd, "--IPKernelApp.extensions=iron_image")
+		table.insert(cmd, "--IPKernelApp.extensions=image")
 	end
 	return cmd
-end
-
-local function backend(config, bufnr)
-	if config.protocol == "kitty" then
-		return require("iron.image.kitty").new(config)
-	end
-	return require("iron.sixel").new(config, bufnr)
 end
 
 function M.clear(bufnr)
@@ -133,7 +126,7 @@ function M.clear(bufnr)
 	if not session or not session.backend.clear then
 		return
 	end
-	session.pending = nil
+	transport.cancel(session)
 	session.backend.clear()
 end
 
@@ -143,8 +136,7 @@ function M.detach(bufnr)
 		return
 	end
 	sessions[bufnr] = nil
-	session.active = false
-	session.pending = nil
+	transport.cancel(session)
 	session.backend.detach()
 	vim.api.nvim_clear_autocmds({ group = group, buffer = bufnr })
 end
@@ -163,40 +155,32 @@ function M.prepare(ft, command, opts, bufnr, settings)
 
 	local python, ipython, jupyter = command_kind(command)
 	local image_config = config(settings)
-	local paths = vim.api.nvim_get_runtime_file("python/iron_image.py", false)
+	local paths = vim.api.nvim_get_runtime_file("python/image/__init__.py", false)
 	if #paths == 0 then
 		error("iron: bundled Python image module not found")
 	end
-	local jupyter_paths
-	if jupyter then
-		jupyter_paths = vim.api.nvim_get_runtime_file("python/jupyter/jupyter_config.py", false)
-		if #jupyter_paths == 0 then
-			error("iron: bundled Jupyter image config not found")
-		end
-	end
-
 	M.detach(bufnr)
 	local session = {
-		active = true,
-		bufnr = bufnr,
 		namespace = namespace(),
 		last_id = 0,
 	}
-	session.backend = backend(image_config, bufnr)
+	session.backend = image_config.protocol == "kitty"
+		and require("iron.image.kitty").new(image_config)
+		or require("iron.image.sixel").new(image_config, bufnr)
 	sessions[bufnr] = session
 
 	local env = vim.tbl_extend("force", {}, opts.env or {})
 	local separator = package.config:sub(1, 1) == "\\" and ";" or ":"
-	local module_dir = vim.fn.fnamemodify(paths[1], ":h")
+	local module_dir = vim.fn.fnamemodify(paths[1], ":h:h")
 	prepend_path(env, "PYTHONPATH", module_dir, separator)
 	if jupyter then
-		prepend_path(env, "JUPYTER_CONFIG_PATH", vim.fn.fnamemodify(jupyter_paths[1], ":h"), separator)
+		prepend_path(env, "JUPYTER_CONFIG_PATH", module_dir .. "/image/jupyter", separator)
 		env.MPLBACKEND = "module://matplotlib_inline.backend_inline"
 	else
-		env.MPLBACKEND = "module://iron_image_backend"
+		env.MPLBACKEND = "module://image.backend"
 	end
 	if python and not ipython and not jupyter then
-		local startup = module_dir .. "/iron_image_startup.py"
+		local startup = module_dir .. "/image/startup.py"
 		local previous = env.PYTHONSTARTUP or vim.env.PYTHONSTARTUP
 		if previous ~= startup then
 			env.IRON_IMAGE_PYTHONSTARTUP = previous
@@ -216,9 +200,6 @@ function M.prepare(ft, command, opts, bufnr, settings)
 		group = group,
 		buffer = bufnr,
 		callback = function(args)
-			if not session.active then
-				return
-			end
 			local sequence = args.data and args.data.sequence or ""
 			if sequence:sub(1, #transport.prefix) ~= transport.prefix then
 				return

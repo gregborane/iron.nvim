@@ -115,11 +115,11 @@ inline PNGs. The bundled backend is selected through MPLBACKEND; selecting
 another backend overrides it. Restore with:
 >python
   import matplotlib
-  matplotlib.use("module://iron_image_backend")
+  matplotlib.use("module://image.backend")
 <
 Direct PNG output is also available:
 >python
-  from iron_image import display
+  from image import display
   display("plot.png")  # PNG bytes and _repr_png_ objects work too
 <
 IPython's display() PNG output is handled by an automatically loaded extension.
@@ -159,7 +159,7 @@ Interactive Plotly output does not need Kaleido. PLOTLY_RENDERER defaults to
 browser; an explicit environment value or renderer= argument overrides it.
 Plain Python startup preserves and executes the previous PYTHONSTARTUP file.
 IPython and newly launched Jupyter Python kernels load the Iron extension.
-Existing Python kernels need %load_ext iron_image (or %reload_ext iron_image),
+Existing Python kernels need %load_ext image (or %reload_ext image),
 with Iron's python directory on their import path. Browsers open on the kernel
 machine, not through a remote console. Restart the REPL after updating Iron.
 This feature does not implement :IronImageOpen or Matplotlib Qt windows.

@@ -78,7 +78,9 @@ local buf = vim.api.nvim_get_current_buf()
 vim.cmd("leftabove vnew")
 vim.api.nvim_buf_set_lines(0, 0, -1, false, {"EDITOR_TEXT_MUST_SURVIVE"})
 vim.cmd("wincmd p")
-local backend = require("iron.sixel").new({max_images = 10, max_bytes = 1024}, buf)
+local backend = require("iron.image.sixel").new({
+    max_images = 10, max_bytes = 1024, cell_width = 8, cell_height = 16,
+}, buf)
 local payload = "\027P0;1;0q\"1;1;1;1#0;2;100;0;0@\027\\"
 vim.defer_fn(function()
   backend.receive({chunks = {vim.base64.encode(payload)}, cols = 2, rows = 3, cursor = {3, 0}})

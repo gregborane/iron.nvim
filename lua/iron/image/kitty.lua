@@ -5,6 +5,10 @@ local png_signature = "\137PNG\r\n\26\n"
 local batch_size = 16
 local max_png_dimension = 100000
 local max_png_pixels = 100000000
+local write = type(vim.api.nvim_ui_send) == "function" and vim.api.nvim_ui_send or function(sequence)
+	vim.api.nvim_chan_send(vim.v.stderr, sequence)
+end
+local tmux = (vim.env.TMUX and vim.env.TMUX ~= "") or (vim.env.TERM or ""):match("^tmux") ~= nil
 
 local function png_header(chunk)
 	local ok, header = pcall(vim.base64.decode, chunk:sub(1, 32))
@@ -28,27 +32,17 @@ local function png_header(chunk)
 		and width * height <= max_png_pixels
 end
 
-local function resolve_writer()
-	local ui_send = vim.api.nvim_ui_send
-	local write = type(ui_send) == "function" and ui_send or function(sequence)
-		vim.api.nvim_chan_send(vim.v.stderr, sequence)
+local function frame(body)
+	local sequence = esc .. "_G" .. body .. esc .. "\\"
+	if tmux then
+		sequence = esc .. "Ptmux;" .. sequence:gsub(esc, esc .. esc) .. esc .. "\\"
 	end
-	local tmux = (vim.env.TMUX and vim.env.TMUX ~= "") or (vim.env.TERM or ""):match("^tmux") ~= nil
-
-	return function(body)
-		local sequence = esc .. "_G" .. body .. esc .. "\\"
-		if tmux then
-			sequence = esc .. "Ptmux;" .. sequence:gsub(esc, esc .. esc) .. esc .. "\\"
-		end
-		return sequence
-	end, write
+	return sequence
 end
 
 function M.new(config)
-	local frame, write = resolve_writer()
 	local ids = {}
 	local first, last = 1, 0
-	local active = true
 
 	local function send(body)
 		write(frame(body))
@@ -61,7 +55,7 @@ function M.new(config)
 	local backend = {}
 
 	function backend.receive(pending)
-		if not active or not png_header(pending.chunks[1]) then
+		if not png_header(pending.chunks[1]) then
 			return false
 		end
 
@@ -93,10 +87,6 @@ function M.new(config)
 	end
 
 	function backend.detach()
-		if not active then
-			return
-		end
-		active = false
 		for index = first, last do
 			local id = ids[index]
 			if id then

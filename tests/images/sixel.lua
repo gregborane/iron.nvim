@@ -39,7 +39,7 @@ image.prepare("python", { "python" }, pending_opts, pending_buf, {
 })
 local pending_base = tonumber(pending_opts.env.IRON_IMAGE_NAMESPACE) * 65536
 local ns = vim.api.nvim_get_namespaces().IronSixel
-emit(pending_buf, pending_base, 1, sixel, { 1, 0 }, 2, 2)
+emit(pending_buf, pending_base, 1, sixel, { 2, 0 }, 2, 2)
 vim.cmd("redraw!")
 vim.wait(50)
 assert(
@@ -81,6 +81,12 @@ end), "visible SIXEL was not painted")
 assert(not table.concat(sent):find(esc .. "_G", 1, true), "Kitty command leaked into SIXEL backend")
 
 assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "SIXEL anchors missing")
+local oversized = esc .. 'P0;1;0q"1;1;1;1' .. string.rep("#0;2;100;0;0", 10) .. "@" .. esc .. "\\"
+emit(buf, base, 3, oversized, { 30, 0 }, 2, 2)
+assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "oversized admission evicted cached images")
+local expanded = esc .. 'P0;1;0q"1;1;1;1!2@' .. esc .. "\\"
+emit(buf, base, 3, expanded, { 30, 0 }, 2, 2)
+assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "invalid raster expansion was admitted")
 emit(buf, base, 3, sixel, { 20, 0 }, 2, 2)
 assert(#vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) == 2, "byte-budget eviction failed")
 

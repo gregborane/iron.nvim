@@ -41,6 +41,12 @@ local function send(meta, code)
 	-- chansend receives terminal keystrokes; Enter is carriage return. A bare
 	-- newline leaves jupyter-console at its continuation prompt.
 	vim.fn.chansend(meta.job, code .. "\r")
+	if frontend == "jupyter" then
+		vim.wait(100)
+		if vim.fn.jobwait({ meta.job }, 0)[1] == -1 then
+			vim.fn.chansend(meta.job, "\r")
+		end
+	end
 end
 
 local function start()
@@ -58,6 +64,10 @@ local function start()
 	wait_for(function()
 		return text(bufnr):find(frontend == "python" and ">>>" or "In [1]:", 1, true) ~= nil
 	end, frontend .. " did not start", bufnr)
+	if frontend == "jupyter" then
+		-- The first prompt can precede prompt-toolkit's completed terminal setup.
+		vim.wait(500)
+	end
 	return bufnr, meta
 end
 
@@ -210,11 +220,21 @@ stop(bufnr, meta)
 bufnr, meta = start()
 ns = vim.api.nvim_get_namespaces().IronSixel
 sent = {}
-send(meta, "from PIL import Image; Image.new('RGB', (8, 8)).show(); print('RESTART_DONE')")
+send(meta, "from PIL import Image; print('RESTART_READY')")
 wait_for(function()
-	return text(bufnr):find("RESTART_DONE", 1, true)
-		and #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1
-		and table.concat(sent):find(esc .. "P0;1;0q", 1, true)
+	local _, count = text(bufnr):gsub("RESTART_READY", "")
+	return count >= 2
+end, "restarted REPL did not accept input", bufnr)
+send(meta, "Image.new('RGB', (8, 8)).show(); print('RESTART_DONE')")
+wait_for(function()
+	local _, count = text(bufnr):gsub("RESTART_DONE", "")
+	return count >= 2 and #vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {}) == 1
+end, "restarted REPL did not retain its image", bufnr)
+mark = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, {})[1]
+vim.api.nvim_win_set_cursor(0, { mark[2] + 1, 0 })
+vim.cmd("normal! zt")
+wait_for(function()
+	return table.concat(sent):find(esc .. "P0;1;0q", 1, true)
 end, "restarted REPL did not render", bufnr)
 stop(bufnr, meta)
 vim.fn.delete(runtime_dir, "rf")

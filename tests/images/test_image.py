@@ -1,18 +1,20 @@
 import base64
 from contextlib import redirect_stdout
 import io
+import importlib
 import itertools
 import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-import iron_image
+import image as iron_image
 
 
 def png_bytes(width=2, height=2):
@@ -127,12 +129,28 @@ class Images(unittest.TestCase):
         self.assertEqual(int(self.chunks(first)[0][0]) >> 16, 128)
         self.assertEqual(int(self.chunks(second)[0][0]) >> 16, 128)
 
+    def test_compatibility_modules_alias_the_package(self):
+        self.assertIs(importlib.import_module("iron_image").display, iron_image.display)
+        self.assertIs(
+            importlib.import_module("iron_image_backend").FigureCanvas,
+            importlib.import_module("image.backend").FigureCanvas,
+        )
+        self.assertIs(
+            importlib.import_module("iron_sixel").encode,
+            importlib.import_module("image.sixel").encode,
+        )
+
+    def test_startup_script_runs_directly(self):
+        startup = Path(__file__).resolve().parents[2] / "python/image/startup.py"
+        result = subprocess.run([sys.executable, startup], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_sixel_pillow_and_matplotlib_avoid_png_round_trip(self):
         from PIL import Image
 
         os.environ["IRON_IMAGE_PROTOCOL"] = "sixel"
         iron_image._transport_config = None
-        with patch("iron_sixel.encode", side_effect=AssertionError("PNG decoder used")):
+        with patch("image.sixel.encode", side_effect=AssertionError("PNG decoder used")):
             text = self.capture(lambda: iron_image._display_pillow(Image.new("RGBA", (20, 10))))
         chunks = self.chunks(text)
         data = base64.b64decode("".join(chunk[5] for chunk in chunks))
@@ -142,12 +160,12 @@ class Images(unittest.TestCase):
 
         import matplotlib
 
-        matplotlib.use("module://iron_image_backend", force=True)
+        matplotlib.use("module://image.backend", force=True)
         import matplotlib.pyplot as plt
 
         plt.plot([1, 2], [1, 2])
         try:
-            with patch("iron_sixel.encode", side_effect=AssertionError("PNG decoder used")):
+            with patch("image.sixel.encode", side_effect=AssertionError("PNG decoder used")):
                 text = self.capture(plt.show)
             self.assertIn("iron-image;", text)
             self.assertNotIn(iron_image.PLACEHOLDER, text)

@@ -171,8 +171,7 @@ ll.send_to_repl = function(meta, data)
   local dt = data
   
   if data == string.char(12) then
-    local image = meta.repldef and meta.repldef.image
-    if type(image) == "table" and image.protocol == "sixel" then
+    if meta.repldef.image then
       require("iron.image").clear(meta.bufnr)
     end
     vim.fn.chansend(meta.job, {string.char(12)})

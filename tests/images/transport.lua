@@ -56,6 +56,7 @@ assert(table.concat(sent):find("i=" .. (first_base + 1), 1, true), "wrong Kitty 
 local kitty_before_clear = #sent
 image.clear(first)
 assert(#sent == kitty_before_clear, "IronClear affected Kitty images")
+assert(not package.loaded["iron.image.sixel"], "Kitty loaded the SIXEL renderer")
 
 -- The header regression used to bind pcall's boolean result as the header and
 -- fail with "attempt to get length of local 'header' (a boolean value)".
@@ -110,7 +111,7 @@ require("iron.config").close_window_on_exit = false
 local lowlevel = require("iron.lowlevel")
 local repl_buf = vim.api.nvim_create_buf(false, true)
 local encoded = vim.base64.encode(png(2, 2))
-local code = "import base64; from iron_image import display; display(base64.b64decode('" .. encoded .. "'))"
+local code = "import base64; from image import display; display(base64.b64decode('" .. encoded .. "'))"
 local meta = lowlevel.create_repl_on_current_window("python", {
 	command = { "python", "-c", code },
 	image = true,

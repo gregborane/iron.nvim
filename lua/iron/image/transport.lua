@@ -23,17 +23,18 @@ local function valid_base64_chunk(chunk, more)
 	return body_length == #chunk or not chunk:sub(1, body_length):find("=", 1, true)
 end
 
-local function reject(session)
+local function cancel(session)
+	local pending = session.pending
+	if pending and pending.timer then
+		pending.timer:stop()
+		pending.timer:close()
+		pending.timer = nil
+	end
 	session.pending = nil
 end
+M.cancel = cancel
 
 function M.receive(session, sequence, cursor)
-	if not session.active then
-		return
-	end
-	if sequence:sub(1, #prefix) ~= prefix then
-		return
-	end
 	if sequence:sub(-1) == "\7" then
 		sequence = sequence:sub(1, -2)
 	elseif sequence:sub(-2) == esc .. "\\" then
@@ -59,7 +60,7 @@ function M.receive(session, sequence, cursor)
 		or part >= max_chunks
 		or not valid_base64_chunk(chunk, more)
 	then
-		reject(session)
+		cancel(session)
 		return
 	end
 
@@ -68,22 +69,21 @@ function M.receive(session, sequence, cursor)
 			return
 		end
 		if session.pending and session.pending.id == id then
-			reject(session)
+			cancel(session)
 			return
 		end
-		session.transfer_generation = (session.transfer_generation or 0) + 1
-		local generation = session.transfer_generation
+		cancel(session)
 		local pending = {
 			id = id,
 			cols = cols,
 			rows = rows,
 			chunks = {},
 			cursor = cursor,
-			generation = generation,
 		}
 		session.pending = pending
-		vim.defer_fn(function()
-			if session.active and session.pending and session.pending.generation == generation then
+		pending.timer = vim.defer_fn(function()
+			pending.timer = nil
+			if session.pending == pending then
 				session.pending = nil
 			end
 		end, transfer_timeout)
@@ -97,7 +97,7 @@ function M.receive(session, sequence, cursor)
 		or pending.rows ~= rows
 		or part ~= #pending.chunks
 	then
-		reject(session)
+		cancel(session)
 		return
 	end
 	pending.chunks[part + 1] = chunk
@@ -105,7 +105,7 @@ function M.receive(session, sequence, cursor)
 		return
 	end
 
-	session.pending = nil
+	cancel(session)
 	if session.backend.receive(pending) then
 		session.last_id = id
 	end
